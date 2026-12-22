@@ -10,24 +10,21 @@ enum DayShift {
     Afternoon,
 }
 
-impl DayShift {
-    fn label(&self) -> &'static str {
-        match self {
-            DayShift::Off => "Folga",
-            DayShift::Morning => "Manhã",
-            DayShift::Afternoon => "Tarde",
-        }
-    }
-}
-
 struct Employee {
     name: &'static str,
     schedule: [DayShift; 7], // Seg..Dom
 }
 
+#[derive(Clone, Copy)]
+struct DragState {
+    emp_idx: usize,
+    day: usize,
+}
+
 struct App {
     employees: Vec<Employee>,
     message: String,
+    dragging: Option<DragState>,
 }
 
 fn example_employees() -> Vec<Employee> {
@@ -35,17 +32,14 @@ fn example_employees() -> Vec<Employee> {
     vec![
         Employee {
             name: "A",
-            // A: Seg=Off, Ter..Sáb=Manhã, Dom=Off
             schedule: [Off, Morning, Morning, Morning, Morning, Morning, Off],
         },
         Employee {
             name: "B",
-            // B: Seg=Tarde, Ter/Qua=Off, Qui..Dom=Tarde
             schedule: [Afternoon, Off, Off, Afternoon, Afternoon, Afternoon, Afternoon],
         },
         Employee {
             name: "C",
-            // C: Seg=Manhã, Ter/Qua=Tarde, Qui/Sex=Off, Sáb/Dom=Manhã
             schedule: [Morning, Afternoon, Afternoon, Off, Off, Morning, Morning],
         },
     ]
@@ -56,69 +50,233 @@ impl Default for App {
         Self {
             employees: example_employees(),
             message: String::new(),
+            dragging: None,
         }
     }
 }
 
-fn badge_color(name: &str) -> (Rgb<u8>, Rgb<u8>) {
-    // (fundo do badge, cor do texto)
+fn badge_colors_ui(name: &str) -> (egui::Color32, egui::Color32) {
     match name {
-        "A" => (Rgb([121, 180, 232]), Rgb([20, 30, 48])), // azul
-        "B" => (Rgb([251, 191, 107]), Rgb([20, 30, 48])), // laranja
-        "C" => (Rgb([139, 194, 103]), Rgb([20, 30, 48])), // verde
-        _ => (Rgb([180, 180, 180]), Rgb([20, 20, 20])),
+        "A" => (
+            egui::Color32::from_rgb(121, 180, 232),
+            egui::Color32::from_rgb(20, 30, 48),
+        ),
+        "B" => (
+            egui::Color32::from_rgb(251, 191, 107),
+            egui::Color32::from_rgb(20, 30, 48),
+        ),
+        "C" => (
+            egui::Color32::from_rgb(139, 194, 103),
+            egui::Color32::from_rgb(20, 30, 48),
+        ),
+        _ => (
+            egui::Color32::from_rgb(180, 180, 180),
+            egui::Color32::from_rgb(20, 20, 20),
+        ),
+    }
+}
+
+impl App {
+    fn handle_drag(&mut self, ctx: &egui::Context, zones: &[(usize, DayShift, egui::Rect)]) {
+        let Some(drag) = self.dragging else { return; };
+
+        let pointer_pos = ctx
+            .input(|i| i.pointer.interact_pos())
+            .or_else(|| ctx.input(|i| i.pointer.latest_pos()));
+
+        // Célula alvo válida: mesma coluna do dia
+        let mut hover: Option<(usize, DayShift, egui::Rect)> = None;
+        if let Some(pos) = pointer_pos {
+            for (day, shift, rect) in zones {
+                if *day == drag.day && rect.contains(pos) {
+                    hover = Some((*day, *shift, *rect));
+                    break;
+                }
+            }
+        }
+
+        // Destaca a célula alvo
+        if let Some((_, _, rect)) = hover {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("drop_highlight"),
+            ));
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                egui::Rounding::same(10.0),
+                egui::Stroke::new(2.5, egui::Color32::from_rgb(80, 140, 230)),
+            );
+        }
+
+        // Quadradinho "fantasma" seguindo o mouse
+        if let Some(pos) = pointer_pos {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("drag_ghost"),
+            ));
+            let size = 38.0;
+            let rect = egui::Rect::from_center_size(pos, egui::vec2(size, size));
+            let (bgc, fgc) = badge_colors_ui(self.employees[drag.emp_idx].name);
+            painter.rect_filled(rect, egui::Rounding::same(10.0), bgc);
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                self.employees[drag.emp_idx].name,
+                egui::FontId::proportional(17.0),
+                fgc,
+            );
+        }
+
+        // Soltou o mouse
+        if ctx.input(|i| i.pointer.any_released()) {
+            if let Some((day, shift, _)) = hover {
+                self.employees[drag.emp_idx].schedule[day] = shift;
+            }
+            self.dragging = None;
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.dragging = None;
+        }
+
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let mut drop_zones: Vec<(usize, DayShift, egui::Rect)> = Vec::new();
+
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Gerador de Escala");
-            ui.label("Escolha para cada funcionário o turno de cada dia (ou Folga):");
-            ui.add_space(6.0);
+            ui.label(
+                "Arraste os quadradinhos coloridos entre Manhã, Tarde e Folga (na mesma coluna do dia).",
+            );
+            ui.add_space(10.0);
 
             let day_names = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
+            let label_w = 120.0;
+            let cell_w = 122.0;
+            let cell_h = 58.0;
+            let cell_spacing = 8.0;
 
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("escala_grid")
-                    .striped(true)
-                    .spacing([8.0, 8.0])
-                    .show(ui, |ui| {
-                        ui.strong("Func.");
-                        for d in day_names {
+            // Cabeçalho
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = cell_spacing;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(label_w, 26.0),
+                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                    |ui| {
+                        ui.strong("Turno");
+                    },
+                );
+                for d in day_names {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(cell_w, 26.0),
+                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
+                        |ui| {
                             ui.strong(d);
-                        }
-                        ui.end_row();
-
-                        for emp in self.employees.iter_mut() {
-                            let (bg, _) = badge_color(emp.name);
-                            ui.horizontal(|ui| {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                                ui.painter().rect_filled(rect, 6.0, egui::Color32::from_rgb(bg[0], bg[1], bg[2]));
-                                ui.strong(emp.name);
-                            });
-
-                            for day in 0..7 {
-                                egui::ComboBox::from_id_salt((emp.name, day))
-                                    .selected_text(emp.schedule[day].label())
-                                    .width(74.0)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut emp.schedule[day], DayShift::Off, "Folga");
-                                        ui.selectable_value(&mut emp.schedule[day], DayShift::Morning, "Manhã");
-                                        ui.selectable_value(&mut emp.schedule[day], DayShift::Afternoon, "Tarde");
-                                    });
-                            }
-                            ui.end_row();
-                        }
-                    });
+                        },
+                    );
+                }
             });
+            ui.add_space(4.0);
 
-            ui.add_space(8.0);
+            // Linhas: Manhã, Tarde e Folga
+            let rows = [
+                (DayShift::Morning, "Manhã", "8h–17h24"),
+                (DayShift::Afternoon, "Tarde", "9h36–19h"),
+                (DayShift::Off, "Folga", ""),
+            ];
+
+            for (shift, title, subtitle) in rows {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = cell_spacing;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(label_w, cell_h),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.add_space(8.0);
+                            ui.strong(title);
+                            if !subtitle.is_empty() {
+                                ui.small(subtitle);
+                            }
+                        },
+                    );
+
+                    for day in 0..7 {
+                        let bg = match shift {
+                            DayShift::Off => egui::Color32::from_rgb(245, 246, 248),
+                            _ => egui::Color32::from_rgb(250, 251, 252),
+                        };
+                        let frame = egui::Frame::none()
+                            .fill(bg)
+                            .rounding(egui::Rounding::same(10.0));
+
+                        let cell = frame.show(ui, |ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(cell_w, cell_h),
+                                egui::Sense::hover(),
+                            );
+
+                            // Funcionários desta célula (ignora o que está sendo arrastado)
+                            let mut members: Vec<usize> = Vec::new();
+                            for emp_idx in 0..self.employees.len() {
+                                if self.employees[emp_idx].schedule[day] == shift {
+                                    if let Some(d) = self.dragging {
+                                        if d.emp_idx == emp_idx && d.day == day {
+                                            continue;
+                                        }
+                                    }
+                                    members.push(emp_idx);
+                                }
+                            }
+
+                            let size = 38.0;
+                            let gap = 4.0;
+                            let n = members.len() as f32;
+                            let total_w = n * size + (n - 1.0).max(0.0) * gap;
+                            let start_cx = rect.center().x - total_w / 2.0 + size / 2.0;
+
+                            for (i, &emp_idx) in members.iter().enumerate() {
+                                let center = egui::pos2(
+                                    start_cx + i as f32 * (size + gap),
+                                    rect.center().y,
+                                );
+                                let brect = egui::Rect::from_center_size(
+                                    center,
+                                    egui::vec2(size, size),
+                                );
+                                let id = ui.id().with(("emp_badge", emp_idx, day));
+                                let resp = ui.interact(brect, id, egui::Sense::drag());
+
+                                let (bgc, fgc) = badge_colors_ui(self.employees[emp_idx].name);
+                                let painter = ui.painter();
+                                painter.rect_filled(brect, egui::Rounding::same(10.0), bgc);
+                                painter.text(
+                                    center,
+                                    egui::Align2::CENTER_CENTER,
+                                    self.employees[emp_idx].name,
+                                    egui::FontId::proportional(17.0),
+                                    fgc,
+                                );
+
+                                if resp.drag_started() {
+                                    self.dragging = Some(DragState { emp_idx, day });
+                                }
+                            }
+                        });
+
+                        drop_zones.push((day, shift, cell.response.rect));
+                    }
+                });
+                ui.add_space(6.0);
+            }
+
+            ui.add_space(6.0);
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Carregar exemplo da imagem").clicked() {
                     self.employees = example_employees();
+                    self.dragging = None;
                     self.message = "Exemplo carregado.".into();
                 }
                 if ui.button("Gerar Imagem").clicked() {
@@ -130,6 +288,8 @@ impl eframe::App for App {
             });
             ui.label(&self.message);
         });
+
+        self.handle_drag(ctx, &drop_zones);
     }
 }
 
@@ -172,7 +332,16 @@ fn load_fonts() -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
     Ok((regular, bold))
 }
 
-/// Retângulo arredondado com antialiasing por SDF (signed distance field)
+fn badge_color_img(name: &str) -> (Rgb<u8>, Rgb<u8>) {
+    match name {
+        "A" => (Rgb([121, 180, 232]), Rgb([20, 30, 48])),
+        "B" => (Rgb([251, 191, 107]), Rgb([20, 30, 48])),
+        "C" => (Rgb([139, 194, 103]), Rgb([20, 30, 48])),
+        _ => (Rgb([180, 180, 180]), Rgb([20, 20, 20])),
+    }
+}
+
+/// Retângulo arredondado com antialiasing (SDF)
 fn draw_rounded_rect(
     img: &mut RgbImage,
     x: i32,
@@ -236,19 +405,33 @@ fn draw_badge(
     label: &str,
     font_bold: &FontRef,
 ) {
-    let (bg, fg) = badge_color(label);
+    let (bg, fg) = badge_color_img(label);
     let x = center_x - size / 2;
     let y = center_y - size / 2;
     draw_rounded_rect(img, x, y, size, size, 12.0, bg);
-    draw_text_centered(
-        img,
-        fg,
-        center_x,
-        center_y - 1,
-        PxScale::from(24.0),
-        font_bold,
-        label,
-    );
+    draw_text_centered(img, fg, center_x, center_y - 1, PxScale::from(24.0), font_bold, label);
+}
+
+fn draw_badges_row(
+    img: &mut RgbImage,
+    center_x: i32,
+    center_y: i32,
+    names: &[&str],
+    size: i32,
+    gap: i32,
+    font_bold: &FontRef,
+) {
+    if names.is_empty() {
+        return;
+    }
+    let n = names.len() as i32;
+    let total_w = n * size + (n - 1) * gap;
+    let start_x = center_x - total_w / 2 + size / 2;
+
+    for (idx, name) in names.iter().enumerate() {
+        let cx = start_x + idx as i32 * (size + gap);
+        draw_badge(img, cx, center_y, size, name, font_bold);
+    }
 }
 
 fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::Error>> {
@@ -268,8 +451,6 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
 
     let day_headers = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
 
-    // Layout horizontal
-    let left_label_cx = 115i32;
     let col_start = 205i32;
     let col_w = 181i32;
     let col_center = |i: usize| -> i32 { col_start + (i as i32) * col_w + col_w / 2 };
@@ -297,14 +478,12 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
     let badge_size = 52i32;
     let badge_gap = 4i32;
 
-    // Rótulos das linhas de turno
     draw_text_centered(&mut img, dark, 70, row_morning_cy - 12, scale_label, &font_bold, "Manhã");
     draw_text_centered(&mut img, muted, 70, row_morning_cy + 18, scale_sub, &font_reg, "8h–17h24");
 
     draw_text_centered(&mut img, dark, 70, row_afternoon_cy - 12, scale_label, &font_bold, "Tarde");
     draw_text_centered(&mut img, muted, 70, row_afternoon_cy + 18, scale_sub, &font_reg, "9h36–19h");
 
-    // Badges por dia/turno
     for day in 0..7 {
         let mut m_emps: Vec<&str> = Vec::new();
         let mut a_emps: Vec<&str> = Vec::new();
@@ -333,7 +512,6 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
     let row_off_cy = 438i32;
     let off_badge_size = 50i32;
 
-    // Rótulo "Quem folga" em duas linhas
     draw_text_centered(&mut img, dark, 62, row_off_cy - 12, PxScale::from(22.0), &font_bold, "Quem");
     draw_text_centered(&mut img, dark, 62, row_off_cy + 14, PxScale::from(22.0), &font_bold, "folga");
 
@@ -367,11 +545,9 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
         }
     }
 
-    // Linha divisória
     let div_y = 490.0;
     draw_line_segment_mut(&mut img, (32.0, div_y), (1468.0, div_y), divider);
 
-    // Linha Total
     let total_cy = 524i32;
     draw_text_centered(&mut img, dark, 55, total_cy, scale_total, &font_bold, "Total");
 
@@ -396,31 +572,9 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
     Ok(out.to_string())
 }
 
-fn draw_badges_row(
-    img: &mut RgbImage,
-    center_x: i32,
-    center_y: i32,
-    names: &[&str],
-    size: i32,
-    gap: i32,
-    font_bold: &FontRef,
-) {
-    if names.is_empty() {
-        return;
-    }
-    let n = names.len() as i32;
-    let total_w = n * size + (n - 1) * gap;
-    let start_x = center_x - total_w / 2 + size / 2;
-
-    for (idx, name) in names.iter().enumerate() {
-        let cx = start_x + idx as i32 * (size + gap);
-        draw_badge(img, cx, center_y, size, name, font_bold);
-    }
-}
-
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([980.0, 560.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 520.0]),
         ..Default::default()
     };
     eframe::run_native(
