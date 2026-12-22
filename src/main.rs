@@ -11,8 +11,14 @@ enum DayShift {
 }
 
 struct Employee {
-    name: &'static str,
+    name: String,
     schedule: [DayShift; 7], // Seg..Dom
+}
+
+impl Employee {
+    fn working_days(&self) -> usize {
+        self.schedule.iter().filter(|&&s| s != DayShift::Off).count()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -25,22 +31,23 @@ struct App {
     employees: Vec<Employee>,
     message: String,
     dragging: Option<DragState>,
+    new_employee_name: String,
 }
 
 fn example_employees() -> Vec<Employee> {
     use DayShift::*;
     vec![
         Employee {
-            name: "A",
-            schedule: [Off, Morning, Morning, Morning, Morning, Morning, Off],
+            name: "A".to_string(),
+            schedule: [Off, Morning, Morning, Morning, Morning, Morning, Off], // 5 dias
         },
         Employee {
-            name: "B",
-            schedule: [Afternoon, Off, Off, Afternoon, Afternoon, Afternoon, Afternoon],
+            name: "B".to_string(),
+            schedule: [Afternoon, Off, Off, Afternoon, Afternoon, Afternoon, Afternoon], // 5 dias
         },
         Employee {
-            name: "C",
-            schedule: [Morning, Afternoon, Afternoon, Off, Off, Morning, Morning],
+            name: "C".to_string(),
+            schedule: [Morning, Afternoon, Afternoon, Off, Off, Off, Morning], // 4 dias
         },
     ]
 }
@@ -51,32 +58,101 @@ impl Default for App {
             employees: example_employees(),
             message: String::new(),
             dragging: None,
+            new_employee_name: String::new(),
+        }
+    }
+}
+
+/// Cores exatas conforme a imagem: A azul, B laranja, C verde.
+fn badge_color_rgb(name: &str) -> (Rgb<u8>, Rgb<u8>) {
+    match name {
+        "A" => (Rgb([122, 180, 233]), Rgb([28, 28, 28])),
+        "B" => (Rgb([251, 192, 107]), Rgb([28, 28, 28])),
+        "C" => (Rgb([138, 194, 104]), Rgb([28, 28, 28])),
+        _ => {
+            let hash = hash_name(name);
+            let hue = (hash % 360) as f32;
+            let (r, g, b) = hsv_to_rgb_tuple(hue, 0.55, 0.85);
+            let bg = Rgb([r, g, b]);
+            let luminance = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+            let fg = if luminance > 186.0 {
+                Rgb([28, 28, 28])
+            } else {
+                Rgb([245, 245, 245])
+            };
+            (bg, fg)
         }
     }
 }
 
 fn badge_colors_ui(name: &str) -> (egui::Color32, egui::Color32) {
-    match name {
-        "A" => (
-            egui::Color32::from_rgb(121, 180, 232),
-            egui::Color32::from_rgb(20, 30, 48),
-        ),
-        "B" => (
-            egui::Color32::from_rgb(251, 191, 107),
-            egui::Color32::from_rgb(20, 30, 48),
-        ),
-        "C" => (
-            egui::Color32::from_rgb(139, 194, 103),
-            egui::Color32::from_rgb(20, 30, 48),
-        ),
-        _ => (
-            egui::Color32::from_rgb(180, 180, 180),
-            egui::Color32::from_rgb(20, 20, 20),
-        ),
-    }
+    let (bg, fg) = badge_color_rgb(name);
+    (
+        egui::Color32::from_rgb(bg[0], bg[1], bg[2]),
+        egui::Color32::from_rgb(fg[0], fg[1], fg[2]),
+    )
+}
+
+fn hash_name(name: &str) -> u32 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    hasher.finish() as u32
+}
+
+fn hsv_to_rgb_tuple(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let c = v * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    (
+        ((r + m) * 255.0) as u8,
+        ((g + m) * 255.0) as u8,
+        ((b + m) * 255.0) as u8,
+    )
 }
 
 impl App {
+    fn add_employee(&mut self) {
+        let name = self.new_employee_name.trim().to_string();
+        if name.is_empty() {
+            self.message = "Nome não pode ser vazio.".into();
+            return;
+        }
+        if self.employees.iter().any(|e| e.name == name) {
+            self.message = format!("Funcionário '{}' já existe.", name);
+            return;
+        }
+        self.employees.push(Employee {
+            name: name.clone(),
+            schedule: [DayShift::Off; 7],
+        });
+        self.new_employee_name.clear();
+        self.message = format!("Funcionário '{}' adicionado.", name);
+    }
+
+    fn remove_employee(&mut self, index: usize) {
+        if index < self.employees.len() {
+            let name = self.employees[index].name.clone();
+            self.employees.remove(index);
+            self.dragging = None;
+            self.message = format!("Funcionário '{}' removido.", name);
+        }
+    }
+
     fn handle_drag(&mut self, ctx: &egui::Context, zones: &[(usize, DayShift, egui::Rect)]) {
         let Some(drag) = self.dragging else { return; };
 
@@ -84,7 +160,6 @@ impl App {
             .input(|i| i.pointer.interact_pos())
             .or_else(|| ctx.input(|i| i.pointer.latest_pos()));
 
-        // Célula alvo válida: mesma coluna do dia
         let mut hover: Option<(usize, DayShift, egui::Rect)> = None;
         if let Some(pos) = pointer_pos {
             for (day, shift, rect) in zones {
@@ -95,16 +170,36 @@ impl App {
             }
         }
 
-        // Destaca a célula alvo
+        // Valida se o destino pode receber o funcionário (regra: máx. 5 dias/semana)
+        let is_valid_drop = hover
+            .map(|(day, shift, _)| {
+                let emp = &self.employees[drag.emp_idx];
+                let current = emp.schedule[day];
+                if current == shift {
+                    true // mesmo lugar
+                } else if current == DayShift::Off && shift != DayShift::Off {
+                    emp.working_days() < 5 // só bloqueia ao sair da folga para turno
+                } else {
+                    true // turno -> turno (mesmo dia) ou turno -> folga
+                }
+            })
+            .unwrap_or(false);
+
+        // Destaca a célula alvo (azul se válido, vermelho se bloqueado)
         if let Some((_, _, rect)) = hover {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("drop_highlight"),
             ));
+            let color = if is_valid_drop {
+                egui::Color32::from_rgb(80, 140, 230)
+            } else {
+                egui::Color32::from_rgb(220, 80, 80)
+            };
             painter.rect_stroke(
                 rect.shrink(1.0),
                 egui::Rounding::same(10.0),
-                egui::Stroke::new(2.5, egui::Color32::from_rgb(80, 140, 230)),
+                egui::Stroke::new(2.5_f32, color),
             );
         }
 
@@ -116,12 +211,12 @@ impl App {
             ));
             let size = 38.0;
             let rect = egui::Rect::from_center_size(pos, egui::vec2(size, size));
-            let (bgc, fgc) = badge_colors_ui(self.employees[drag.emp_idx].name);
+            let (bgc, fgc) = badge_colors_ui(&self.employees[drag.emp_idx].name);
             painter.rect_filled(rect, egui::Rounding::same(10.0), bgc);
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                self.employees[drag.emp_idx].name,
+                self.employees[drag.emp_idx].name.clone(),
                 egui::FontId::proportional(17.0),
                 fgc,
             );
@@ -130,14 +225,27 @@ impl App {
         // Soltou o mouse
         if ctx.input(|i| i.pointer.any_released()) {
             if let Some((day, shift, _)) = hover {
-                self.employees[drag.emp_idx].schedule[day] = shift;
+                if is_valid_drop {
+                    self.employees[drag.emp_idx].schedule[day] = shift;
+                    self.message.clear();
+                } else {
+                    let name = self.employees[drag.emp_idx].name.clone();
+                    self.message = format!(
+                        "Funcionário '{}' já está escalado em 5 dias. Máximo permitido: 5 dias por semana.",
+                        name
+                    );
+                }
             }
             self.dragging = None;
         } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dragging = None;
         }
 
-        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        if hover.is_some() && !is_valid_drop {
+            ctx.set_cursor_icon(egui::CursorIcon::NotAllowed);
+        } else {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
     }
 }
 
@@ -148,7 +256,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.heading("Gerador de Escala");
             ui.label(
-                "Arraste os quadradinhos coloridos entre Manhã, Tarde e Folga (na mesma coluna do dia).",
+                "Arraste os quadradinhos coloridos entre Manhã, Tarde e Folga (máx. 5 dias trabalhados por funcionário).",
             );
             ui.add_space(10.0);
 
@@ -159,7 +267,7 @@ impl eframe::App for App {
             let cell_spacing = 8.0;
             let header_h = 26.0;
 
-            // Cabeçalho com larguras exatas iguais às células
+            // Cabeçalho alinhado
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = cell_spacing;
 
@@ -238,7 +346,6 @@ impl eframe::App for App {
                         };
                         ui.painter().rect_filled(rect, egui::Rounding::same(10.0), bg);
 
-                        // Funcionários desta célula (ignora o que está sendo arrastado)
                         let mut members: Vec<usize> = Vec::new();
                         for emp_idx in 0..self.employees.len() {
                             if self.employees[emp_idx].schedule[day] == shift {
@@ -269,13 +376,13 @@ impl eframe::App for App {
                             let id = ui.id().with(("emp_badge", emp_idx, day));
                             let resp = ui.interact(brect, id, egui::Sense::drag());
 
-                            let (bgc, fgc) = badge_colors_ui(self.employees[emp_idx].name);
+                            let (bgc, fgc) = badge_colors_ui(&self.employees[emp_idx].name);
                             let painter = ui.painter();
                             painter.rect_filled(brect, egui::Rounding::same(10.0), bgc);
                             painter.text(
                                 center,
                                 egui::Align2::CENTER_CENTER,
-                                self.employees[emp_idx].name,
+                                self.employees[emp_idx].name.clone(),
                                 egui::FontId::proportional(17.0),
                                 fgc,
                             );
@@ -289,6 +396,64 @@ impl eframe::App for App {
                     }
                 });
                 ui.add_space(6.0);
+            }
+
+            ui.add_space(6.0);
+            ui.separator();
+
+            ui.heading("Funcionários");
+            ui.horizontal(|ui| {
+                ui.label("Nome:");
+                let resp = ui.text_edit_singleline(&mut self.new_employee_name);
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    self.add_employee();
+                }
+                if ui.button("Adicionar").clicked() {
+                    self.add_employee();
+                }
+            });
+
+            if !self.employees.is_empty() {
+                let mut to_remove: Option<usize> = None;
+                ui.horizontal(|ui| {
+                    ui.label("Clique no ✕ para remover:");
+                    for (idx, emp) in self.employees.iter().enumerate() {
+                        let (bgc, fgc) = badge_colors_ui(&emp.name);
+                        let badge_rect = ui.allocate_exact_size(
+                            egui::vec2(52.0, 24.0),
+                            egui::Sense::hover(),
+                        ).0;
+                        let painter = ui.painter();
+                        painter.rect_filled(badge_rect, egui::Rounding::same(4.0), bgc);
+                        painter.text(
+                            badge_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            format!("{} {}/5", emp.name, emp.working_days()),
+                            egui::FontId::proportional(12.0),
+                            fgc,
+                        );
+                        let remove_id = ui.id().with(("remove_emp", idx));
+                        let remove_rect = egui::Rect::from_min_max(
+                            egui::pos2(badge_rect.right() - 15.0, badge_rect.top() + 4.0),
+                            egui::pos2(badge_rect.right() - 2.0, badge_rect.top() + 18.0),
+                        );
+                        let remove_resp = ui.interact(remove_rect, remove_id, egui::Sense::click());
+                        painter.text(
+                            remove_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "✕",
+                            egui::FontId::proportional(10.0),
+                            fgc,
+                        );
+                        if remove_resp.clicked() {
+                            to_remove = Some(idx);
+                        }
+                        ui.add_space(4.0);
+                    }
+                });
+                if let Some(idx) = to_remove {
+                    self.remove_employee(idx);
+                }
             }
 
             ui.add_space(6.0);
@@ -350,15 +515,6 @@ fn load_fonts() -> Result<(Vec<u8>, Vec<u8>), Box<dyn std::error::Error>> {
     let regular = find_font(&regular_paths, "escala_font.ttf")?;
     let bold = find_font(&bold_paths, "escala_font.ttf").unwrap_or_else(|_| regular.clone());
     Ok((regular, bold))
-}
-
-fn badge_color_img(name: &str) -> (Rgb<u8>, Rgb<u8>) {
-    match name {
-        "A" => (Rgb([121, 180, 232]), Rgb([20, 30, 48])),
-        "B" => (Rgb([251, 191, 107]), Rgb([20, 30, 48])),
-        "C" => (Rgb([139, 194, 103]), Rgb([20, 30, 48])),
-        _ => (Rgb([180, 180, 180]), Rgb([20, 20, 20])),
-    }
 }
 
 fn draw_rounded_rect(
@@ -424,7 +580,7 @@ fn draw_badge(
     label: &str,
     font_bold: &FontRef,
 ) {
-    let (bg, fg) = badge_color_img(label);
+    let (bg, fg) = badge_color_rgb(label);
     let x = center_x - size / 2;
     let y = center_y - size / 2;
     draw_rounded_rect(img, x, y, size, size, 12.0, bg);
@@ -509,8 +665,8 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
 
         for emp in employees {
             match emp.schedule[day] {
-                DayShift::Morning => m_emps.push(emp.name),
-                DayShift::Afternoon => a_emps.push(emp.name),
+                DayShift::Morning => m_emps.push(&emp.name),
+                DayShift::Afternoon => a_emps.push(&emp.name),
                 DayShift::Off => {}
             }
         }
@@ -538,7 +694,7 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
         let off_emps: Vec<&str> = employees
             .iter()
             .filter(|e| e.schedule[day] == DayShift::Off)
-            .map(|e| e.name)
+            .map(|e| e.name.as_str())
             .collect();
 
         if off_emps.is_empty() {
@@ -593,7 +749,7 @@ fn generate_image(employees: &[Employee]) -> Result<String, Box<dyn std::error::
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 520.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1080.0, 620.0]),
         ..Default::default()
     };
     eframe::run_native(
