@@ -157,24 +157,32 @@ impl eframe::App for App {
             let cell_w = 122.0;
             let cell_h = 58.0;
             let cell_spacing = 8.0;
+            let header_h = 26.0;
 
-            // Cabeçalho
+            // Cabeçalho com larguras exatas iguais às células
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = cell_spacing;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(label_w, 26.0),
-                    egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                    |ui| {
-                        ui.strong("Turno");
-                    },
+
+                let (label_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(label_w, header_h), egui::Sense::hover());
+                let text_color = ui.visuals().text_color();
+                ui.painter().text(
+                    label_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Turno",
+                    egui::FontId::proportional(15.0),
+                    text_color,
                 );
+
                 for d in day_names {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(cell_w, 26.0),
-                        egui::Layout::centered_and_justified(egui::Direction::LeftToRight),
-                        |ui| {
-                            ui.strong(d);
-                        },
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(cell_w, header_h), egui::Sense::hover());
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        d,
+                        egui::FontId::proportional(15.0),
+                        text_color,
                     );
                 }
             });
@@ -190,82 +198,94 @@ impl eframe::App for App {
             for (shift, title, subtitle) in rows {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = cell_spacing;
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(label_w, cell_h),
-                        egui::Layout::top_down(egui::Align::LEFT),
-                        |ui| {
-                            ui.add_space(8.0);
-                            ui.strong(title);
-                            if !subtitle.is_empty() {
-                                ui.small(subtitle);
-                            }
-                        },
-                    );
+
+                    let (label_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(label_w, cell_h), egui::Sense::hover());
+                    let text_color = ui.visuals().text_color();
+                    let c = text_color;
+                    let weak_color =
+                        egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 150);
+
+                    {
+                        let painter = ui.painter();
+                        painter.text(
+                            egui::pos2(label_rect.left() + 4.0, label_rect.center().y - 8.0),
+                            egui::Align2::LEFT_CENTER,
+                            title,
+                            egui::FontId::proportional(15.0),
+                            text_color,
+                        );
+                        if !subtitle.is_empty() {
+                            painter.text(
+                                egui::pos2(label_rect.left() + 4.0, label_rect.center().y + 12.0),
+                                egui::Align2::LEFT_CENTER,
+                                subtitle,
+                                egui::FontId::proportional(12.0),
+                                weak_color,
+                            );
+                        }
+                    }
 
                     for day in 0..7 {
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2(cell_w, cell_h),
+                            egui::Sense::hover(),
+                        );
+
                         let bg = match shift {
                             DayShift::Off => egui::Color32::from_rgb(245, 246, 248),
                             _ => egui::Color32::from_rgb(250, 251, 252),
                         };
-                        let frame = egui::Frame::none()
-                            .fill(bg)
-                            .rounding(egui::Rounding::same(10.0));
+                        ui.painter().rect_filled(rect, egui::Rounding::same(10.0), bg);
 
-                        let cell = frame.show(ui, |ui| {
-                            let (rect, _) = ui.allocate_exact_size(
-                                egui::vec2(cell_w, cell_h),
-                                egui::Sense::hover(),
+                        // Funcionários desta célula (ignora o que está sendo arrastado)
+                        let mut members: Vec<usize> = Vec::new();
+                        for emp_idx in 0..self.employees.len() {
+                            if self.employees[emp_idx].schedule[day] == shift {
+                                if let Some(d) = self.dragging {
+                                    if d.emp_idx == emp_idx && d.day == day {
+                                        continue;
+                                    }
+                                }
+                                members.push(emp_idx);
+                            }
+                        }
+
+                        let size = 38.0;
+                        let gap = 4.0;
+                        let n = members.len() as f32;
+                        let total_w = n * size + (n - 1.0).max(0.0) * gap;
+                        let start_cx = rect.center().x - total_w / 2.0 + size / 2.0;
+
+                        for (i, &emp_idx) in members.iter().enumerate() {
+                            let center = egui::pos2(
+                                start_cx + i as f32 * (size + gap),
+                                rect.center().y,
+                            );
+                            let brect = egui::Rect::from_center_size(
+                                center,
+                                egui::vec2(size, size),
+                            );
+                            let id = ui.id().with(("emp_badge", emp_idx, day));
+                            let resp = ui.interact(brect, id, egui::Sense::drag());
+
+                            let (bgc, fgc) = badge_colors_ui(self.employees[emp_idx].name);
+                            let painter = ui.painter();
+                            painter.rect_filled(brect, egui::Rounding::same(10.0), bgc);
+                            painter.text(
+                                center,
+                                egui::Align2::CENTER_CENTER,
+                                self.employees[emp_idx].name,
+                                egui::FontId::proportional(17.0),
+                                fgc,
                             );
 
-                            // Funcionários desta célula (ignora o que está sendo arrastado)
-                            let mut members: Vec<usize> = Vec::new();
-                            for emp_idx in 0..self.employees.len() {
-                                if self.employees[emp_idx].schedule[day] == shift {
-                                    if let Some(d) = self.dragging {
-                                        if d.emp_idx == emp_idx && d.day == day {
-                                            continue;
-                                        }
-                                    }
-                                    members.push(emp_idx);
-                                }
+                            if resp.drag_started() {
+                                self.dragging = Some(DragState { emp_idx, day });
                             }
+                        }
 
-                            let size = 38.0;
-                            let gap = 4.0;
-                            let n = members.len() as f32;
-                            let total_w = n * size + (n - 1.0).max(0.0) * gap;
-                            let start_cx = rect.center().x - total_w / 2.0 + size / 2.0;
-
-                            for (i, &emp_idx) in members.iter().enumerate() {
-                                let center = egui::pos2(
-                                    start_cx + i as f32 * (size + gap),
-                                    rect.center().y,
-                                );
-                                let brect = egui::Rect::from_center_size(
-                                    center,
-                                    egui::vec2(size, size),
-                                );
-                                let id = ui.id().with(("emp_badge", emp_idx, day));
-                                let resp = ui.interact(brect, id, egui::Sense::drag());
-
-                                let (bgc, fgc) = badge_colors_ui(self.employees[emp_idx].name);
-                                let painter = ui.painter();
-                                painter.rect_filled(brect, egui::Rounding::same(10.0), bgc);
-                                painter.text(
-                                    center,
-                                    egui::Align2::CENTER_CENTER,
-                                    self.employees[emp_idx].name,
-                                    egui::FontId::proportional(17.0),
-                                    fgc,
-                                );
-
-                                if resp.drag_started() {
-                                    self.dragging = Some(DragState { emp_idx, day });
-                                }
-                            }
-                        });
-
-                        drop_zones.push((day, shift, cell.response.rect));
+                        drop_zones.push((day, shift, rect));
                     }
                 });
                 ui.add_space(6.0);
@@ -341,7 +361,6 @@ fn badge_color_img(name: &str) -> (Rgb<u8>, Rgb<u8>) {
     }
 }
 
-/// Retângulo arredondado com antialiasing (SDF)
 fn draw_rounded_rect(
     img: &mut RgbImage,
     x: i32,
